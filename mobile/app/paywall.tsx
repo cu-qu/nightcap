@@ -1,6 +1,7 @@
 import { Redirect, useRouter } from "expo-router";
 import { useState } from "react";
 import {
+  ActivityIndicator,
   Linking,
   Platform,
   Pressable,
@@ -50,7 +51,9 @@ export default function PaywallScreen() {
 
   const monthlyPrice = iap.prices[MONTHLY_PRODUCT_ID]?.displayPrice || "";
   const yearlyPrice = iap.prices[YEARLY_PRODUCT_ID]?.displayPrice || "";
+  const hasStorePrices = !!(monthlyPrice || yearlyPrice);
   const entitled = user?.membership?.is_active === true;
+  const planDisabled = iap.busy || entitled || !iap.ready;
   const storeName = Platform.OS === "android" ? "Play Store" : "App Store";
   const renewalCopy =
     Platform.OS === "android"
@@ -79,40 +82,63 @@ export default function PaywallScreen() {
         </Text>
         <Text style={styles.summary}>{membershipSummary(user)}</Text>
 
-        {yearlyPrice ? (
-          <Pressable
-            onPress={() => void onSubscribe(YEARLY_PRODUCT_ID)}
-            disabled={iap.busy || entitled}
-            style={({ pressed }) => [
-              styles.plan,
-              styles.planFeatured,
-              pressed && styles.pressed,
-            ]}
-          >
-            <Text style={styles.planEyebrow}>Best value</Text>
-            <Text style={styles.planName}>Yearly</Text>
-            <Text style={styles.planPrice}>{yearlyPrice} / year</Text>
-            <Text style={styles.planSub}>One subscription covers both of you.</Text>
-          </Pressable>
+        {iap.productsLoading ? (
+          <View style={styles.loadingRow}>
+            <ActivityIndicator color={colors.accent} />
+            <Text style={styles.planSub}>Loading prices from the {storeName}…</Text>
+          </View>
         ) : null}
 
-        {monthlyPrice ? (
-          <Pressable
-            onPress={() => void onSubscribe(MONTHLY_PRODUCT_ID)}
-            disabled={iap.busy || entitled}
-            style={({ pressed }) => [styles.plan, pressed && styles.pressed]}
-          >
-            <Text style={styles.planName}>Monthly</Text>
-            <Text style={styles.planPrice}>{monthlyPrice} / month</Text>
-            <Text style={styles.planSub}>Cancel anytime in your store account.</Text>
-          </Pressable>
-        ) : null}
-
-        {!monthlyPrice && !yearlyPrice ? (
-          <Text style={styles.planSub}>
-            Prices appear when the {storeName} responds. You can still restore a
-            purchase you already made.
+        <Pressable
+          onPress={() => void onSubscribe(YEARLY_PRODUCT_ID)}
+          disabled={planDisabled}
+          style={({ pressed }) => [
+            styles.plan,
+            styles.planFeatured,
+            pressed && !planDisabled && styles.pressed,
+            planDisabled && styles.planDisabled,
+          ]}
+        >
+          <Text style={styles.planEyebrow}>Best value</Text>
+          <Text style={styles.planName}>Yearly</Text>
+          <Text style={styles.planPrice}>
+            {yearlyPrice ? `${yearlyPrice} / year` : `Price from the ${storeName}`}
           </Text>
+          <Text style={styles.planSub}>One subscription covers both of you.</Text>
+        </Pressable>
+
+        <Pressable
+          onPress={() => void onSubscribe(MONTHLY_PRODUCT_ID)}
+          disabled={planDisabled}
+          style={({ pressed }) => [
+            styles.plan,
+            pressed && !planDisabled && styles.pressed,
+            planDisabled && styles.planDisabled,
+          ]}
+        >
+          <Text style={styles.planName}>Monthly</Text>
+          <Text style={styles.planPrice}>
+            {monthlyPrice ? `${monthlyPrice} / month` : `Price from the ${storeName}`}
+          </Text>
+          <Text style={styles.planSub}>Cancel anytime in your store account.</Text>
+        </Pressable>
+
+        {!iap.productsLoading && !hasStorePrices ? (
+          <>
+            <Text style={styles.planSub}>
+              {iap.productsError ||
+                `We could not load prices from the ${storeName} yet. You can retry or restore a purchase you already made.`}
+            </Text>
+            <PrimaryButton
+              title="Retry loading subscriptions"
+              variant="secondary"
+              onPress={() => {
+                setMessage(null);
+                void iap.reloadProducts();
+              }}
+              loading={iap.productsLoading}
+            />
+          </>
         ) : null}
 
         {message ? <Text style={styles.message}>{message}</Text> : null}
@@ -235,6 +261,15 @@ const styles = StyleSheet.create({
   planSub: {
     fontSize: 14,
     color: colors.muted,
+  },
+  loadingRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingVertical: 4,
+  },
+  planDisabled: {
+    opacity: 0.55,
   },
   pressed: {
     opacity: 0.85,

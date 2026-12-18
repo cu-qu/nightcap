@@ -5,6 +5,12 @@ export const YEARLY_PRODUCT_ID = "com.nightcap.app.couple.yearly";
 
 export const ALL_PRODUCT_IDS = [MONTHLY_PRODUCT_ID, YEARLY_PRODUCT_ID];
 
+export type StorePrice = {
+  id: string;
+  displayPrice: string;
+  offerTokenAndroid?: string;
+};
+
 function legalPageUrl(path: "privacy" | "terms" | "support"): string {
   return `${getApiBaseUrl()}/${path}/`;
 }

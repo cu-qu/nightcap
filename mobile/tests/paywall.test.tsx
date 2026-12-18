@@ -19,11 +19,14 @@ jest.mock("@/src/iap/useCoupleIap", () => ({
     ready: true,
     supported: true,
     busy: false,
+    productsLoading: false,
+    productsError: null,
     prices: mockIap.prices,
     subscribe: jest.fn(),
     restore: jest.fn(async () => false),
     redeemCode: jest.fn(),
     manage: jest.fn(),
+    reloadProducts: jest.fn(),
   }),
 }));
 
@@ -95,12 +98,13 @@ describe("paywall", () => {
     expect(screen.getByText("Delete account")).toBeOnTheScreen();
   });
 
-  it("hides plan prices until the store returns them", async () => {
+  it("keeps plan buttons visible when the store has not returned prices yet", async () => {
     mockIap.prices = {};
     await render(<PaywallScreen />);
 
-    expect(screen.queryByText("$3 / month")).toBeNull();
-    expect(screen.queryByText("$15 / year")).toBeNull();
-    expect(screen.getByText(/Prices appear when the App Store responds/)).toBeOnTheScreen();
+    expect(screen.getByText("Monthly")).toBeOnTheScreen();
+    expect(screen.getByText("Yearly")).toBeOnTheScreen();
+    expect(screen.getAllByText(/Price from the App Store/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole("button", { name: "Retry loading subscriptions" })).toBeOnTheScreen();
   });
 });
