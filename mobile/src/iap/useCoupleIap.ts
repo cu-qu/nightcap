@@ -1,27 +1,38 @@
+import { getUserFriendlyErrorMessage } from "expo-iap";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform } from "react-native";
 
 import { verifyStorePurchase } from "@/src/api/billing";
-import { ALL_PRODUCT_IDS, MONTHLY_PRODUCT_ID, YEARLY_PRODUCT_ID } from "@/src/iap/products";
+import {
+  acquireIapConnection,
+  preloadIapModule,
+  releaseIapConnection,
+} from "@/src/iap/iapConnection";
+import {
+  ALL_PRODUCT_IDS,
+  MONTHLY_PRODUCT_ID,
+  YEARLY_PRODUCT_ID,
+  type StorePrice,
+} from "@/src/iap/products";
+import { fetchCoupleStorePrices } from "@/src/iap/storePrices";
 import type { User } from "@/src/types/api";
 
-export const IAP_SUPPORTED = Platform.OS === "ios" || Platform.OS === "android";
+export type { StorePrice } from "@/src/iap/products";
 
-export type StorePrice = {
-  id: string;
-  displayPrice: string;
-  offerTokenAndroid?: string;
-};
+export const IAP_SUPPORTED = Platform.OS === "ios" || Platform.OS === "android";
 
 type CoupleIap = {
   ready: boolean;
   supported: boolean;
   busy: boolean;
+  productsLoading: boolean;
+  productsError: string | null;
   prices: Record<string, StorePrice>;
   subscribe: (productId: string) => Promise<void>;
   restore: () => Promise<boolean>;
   redeemCode: () => Promise<void>;
   manage: () => Promise<void>;
+  reloadProducts: () => Promise<void>;
 };
 
 const UUID_RE =
@@ -32,8 +43,24 @@ function accountToken(user: User | null | undefined): string | undefined {
   return UUID_RE.test(candidate) ? candidate : undefined;
 }
 
-function offerTokenOf(entry: { offerTokenAndroid?: string | null } | null | undefined): string {
-  return (entry?.offerTokenAndroid || "").trim();
+function emptyProductsMessage(): string {
+  if (Platform.OS === "ios") {
+    return "NightCap could not load subscription prices from the App Store. Check your connection and tap Retry, or try again in a moment.";
+  }
+  return "NightCap could not load subscription prices from the Play Store. Check your connection and tap Retry.";
+}
+
+function errorMessage(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message) {
+    return error.message;
+  }
+  try {
+    const friendly = getUserFriendlyErrorMessage(error as Error);
+    if (friendly) return friendly;
+  } catch {
+    // use fallback
+  }
+  return fallback;
 }
 
 export function useCoupleIap(options: {
@@ -44,6 +71,8 @@ export function useCoupleIap(options: {
   const { user, onEntitled, onError } = options;
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [productsLoading, setProductsLoading] = useState(IAP_SUPPORTED);
+  const [productsError, setProductsError] = useState<string | null>(null);
   const [prices, setPrices] = useState<Record<string, StorePrice>>({});
   const iapRef = useRef<null | typeof import("expo-iap")>(null);
   const onEntitledRef = useRef(onEntitled);
@@ -75,25 +104,41 @@ export function useCoupleIap(options: {
     return true;
   }, []);
 
+  const loadProducts = useCallback(async (store: typeof import("expo-iap")) => {
+    setProductsLoading(true);
+    setProductsError(null);
+    try {
+      const next = await fetchCoupleStorePrices(store);
+      setPrices(next);
+      if (Object.keys(next).length === 0) {
+        const message = emptyProductsMessage();
+        setProductsError(message);
+        onErrorRef.current?.(message);
+      }
+    } catch (error) {
+      const message = errorMessage(error, emptyProductsMessage());
+      setPrices({});
+      setProductsError(message);
+      onErrorRef.current?.(message);
+    } finally {
+      setProductsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
-    if (!IAP_SUPPORTED) return;
+    if (!IAP_SUPPORTED) {
+      setProductsLoading(false);
+      return;
+    }
     let cancelled = false;
+    let acquired = false;
     let removePurchase: undefined | (() => void);
     let removeError: undefined | (() => void);
 
     void (async () => {
-      let iap: typeof import("expo-iap") | null = null;
-      let connected = false;
       try {
-        iap = await import("expo-iap");
+        const store = await preloadIapModule();
         if (cancelled) return;
-        await iap.initConnection();
-        connected = true;
-        if (cancelled) {
-          void iap.endConnection();
-          return;
-        }
-        const store = iap;
 
         const purchaseSub = store.purchaseUpdatedListener(async (purchase) => {
           try {
@@ -123,34 +168,30 @@ export function useCoupleIap(options: {
             : () => purchaseSub?.remove?.();
         removeError =
           typeof errorSub === "function" ? errorSub : () => errorSub?.remove?.();
+
+        await acquireIapConnection();
+        acquired = true;
+        if (cancelled) return;
+
         iapRef.current = store;
         if (!cancelled) setReady(true);
 
-        try {
-          const subscriptions = await store.fetchProducts({
-            skus: ALL_PRODUCT_IDS,
-            type: "subs",
-          });
-          if (cancelled) return;
-          const next: Record<string, StorePrice> = {};
-          const list = Array.isArray(subscriptions) ? subscriptions : [];
-          for (const item of list) {
-            const offers = "subscriptionOffers" in item ? item.subscriptionOffers : null;
-            const offer = offers?.find((entry) => offerTokenOf(entry));
-            next[item.id] = {
-              id: item.id,
-              displayPrice: item.displayPrice,
-              offerTokenAndroid: offerTokenOf(offer) || undefined,
-            };
-          }
-          setPrices(next);
-        } catch {
-          if (!cancelled) setPrices({});
+        if (!cancelled) {
+          await loadProducts(store);
         }
-      } catch {
+      } catch (error) {
         iapRef.current = null;
-        if (!cancelled) setReady(false);
-        if (connected && iap) void iap.endConnection();
+        if (!cancelled) {
+          setReady(false);
+          const message = errorMessage(
+            error,
+            "Purchases need a development or App Store build — they are not available in Expo Go."
+          );
+          setProductsError(message);
+          setProductsLoading(false);
+          onErrorRef.current?.(message);
+        }
+        if (acquired) releaseIapConnection();
       }
     })();
 
@@ -158,11 +199,21 @@ export function useCoupleIap(options: {
       cancelled = true;
       removePurchase?.();
       removeError?.();
-      const iap = iapRef.current;
       iapRef.current = null;
-      if (iap) void iap.endConnection();
+      if (acquired) releaseIapConnection();
     };
-  }, [verifyPurchase]);
+  }, [loadProducts, verifyPurchase]);
+
+  const reloadProducts = useCallback(async () => {
+    const store = iapRef.current;
+    if (!store) {
+      onErrorRef.current?.(
+        "Purchases need a development or App Store build — they are not available in Expo Go."
+      );
+      return;
+    }
+    await loadProducts(store);
+  }, [loadProducts]);
 
   const subscribe = useCallback(async (productId: string) => {
     if (!IAP_SUPPORTED) {
@@ -176,6 +227,10 @@ export function useCoupleIap(options: {
       onErrorRef.current?.(
         "Purchases need a development or App Store build — they are not available in Expo Go."
       );
+      return;
+    }
+    if (!ALL_PRODUCT_IDS.includes(productId)) {
+      onErrorRef.current?.("Unknown subscription plan.");
       return;
     }
     setBusy(true);
@@ -291,7 +346,9 @@ export function useCoupleIap(options: {
     }
     const { Linking } = await import("react-native");
     await Linking.openURL(
-      Platform.OS === "ios" ? "https://apps.apple.com/account/subscriptions" : "https://play.google.com/store/account/subscriptions"
+      Platform.OS === "ios"
+        ? "https://apps.apple.com/account/subscriptions"
+        : "https://play.google.com/store/account/subscriptions"
     );
   }, [prices]);
 
@@ -299,10 +356,13 @@ export function useCoupleIap(options: {
     ready,
     supported: IAP_SUPPORTED,
     busy,
+    productsLoading,
+    productsError,
     prices,
     subscribe,
     restore,
     redeemCode,
     manage,
+    reloadProducts,
   };
 }
